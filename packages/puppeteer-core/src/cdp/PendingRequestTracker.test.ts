@@ -37,6 +37,14 @@ describe('PendingRequestTracker', () => {
     } as Protocol.Network.RequestWillBeSentEvent);
   }
 
+  function sendNavigationRequest(
+    tracker: PendingRequestTracker,
+    frameId: string,
+    loaderId: string,
+  ) {
+    sendRequest(tracker, loaderId, {frameId, loaderId, type: 'Document'});
+  }
+
   function sendPreflightRequest(
     tracker: PendingRequestTracker,
     requestId: string,
@@ -63,11 +71,7 @@ describe('PendingRequestTracker', () => {
 
   it('should suspend the requests of a page that was left', () => {
     const tracker = createTracker();
-    sendRequest(tracker, 'page-1', {
-      frameId: 'main',
-      loaderId: 'page-1',
-      type: 'Document',
-    });
+    sendNavigationRequest(tracker, 'main', 'page-1');
     sendRequest(tracker, 'main', {frameId: 'main', loaderId: 'page-1'});
     sendRequest(tracker, 'iframe', {frameId: 'iframe', loaderId: 'iframe-1'});
     // Chrome does not report the document of a worker script.
@@ -82,11 +86,7 @@ describe('PendingRequestTracker', () => {
   it('should not suspend requests of the new page and of the next navigation', () => {
     const tracker = createTracker();
     sendRequest(tracker, 'early', {frameId: 'main', loaderId: 'page-2'});
-    sendRequest(tracker, 'page-3', {
-      frameId: 'main',
-      loaderId: 'page-3',
-      type: 'Document',
-    });
+    sendNavigationRequest(tracker, 'main', 'page-3');
 
     leavePage(tracker);
     expect(suspendedOf(tracker, ['early', 'page-3'])).toEqual([]);
@@ -103,6 +103,38 @@ describe('PendingRequestTracker', () => {
 
     tracker.frameDetached('iframe');
     expect(suspendedOf(tracker, requestIds)).toEqual(['old', 'new']);
+  });
+
+  it('should suspend the navigation request of a frame that navigates again', () => {
+    const tracker = createTracker();
+    const requestIds = ['iframe-2', 'iframe-3'];
+    sendNavigationRequest(tracker, 'iframe', 'iframe-2');
+    sendNavigationRequest(tracker, 'iframe', 'iframe-3');
+    tracker.frameNavigated('iframe', 'iframe-2', false);
+    expect(suspendedOf(tracker, requestIds)).toEqual([]);
+
+    tracker.frameNavigated('iframe', 'iframe-3', false);
+    expect(suspendedOf(tracker, requestIds)).toEqual(['iframe-2']);
+
+    // There is no request for about:blank.
+    tracker.frameNavigated('iframe', 'about-blank', false);
+    expect(suspendedOf(tracker, requestIds)).toEqual(requestIds);
+  });
+
+  it('should suspend the navigation requests of a prerendered page that was left', () => {
+    const tracker = createTracker();
+    sendNavigationRequest(tracker, 'prerendered', 'prerendered-1');
+    // The page navigates before it is activated. Only its last document is
+    // reported when it becomes the main frame.
+    sendNavigationRequest(tracker, 'prerendered', 'prerendered-2');
+    tracker.requestEnded('prerendered-2');
+    tracker.frameNavigated('prerendered', 'prerendered-2', true);
+
+    sendNavigationRequest(tracker, 'prerendered', 'page-2');
+    tracker.frameNavigated('prerendered', 'page-2', true);
+    expect(suspendedOf(tracker, ['prerendered-1', 'page-2'])).toEqual([
+      'prerendered-1',
+    ]);
   });
 
   it('should resume the requests of a restored page', () => {

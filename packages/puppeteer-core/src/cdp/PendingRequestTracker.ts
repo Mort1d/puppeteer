@@ -34,7 +34,14 @@ export class PendingRequestTracker {
     Protocol.Network.LoaderId,
     Protocol.Network.RequestId[]
   >();
+  /**
+   * The loader ID of the document in the main frame.
+   */
   #mainLoaderId: Protocol.Network.LoaderId = '';
+  /**
+   * The loader IDs of the documents in the child frames, by frame ID.
+   */
+  #childLoaderIds = new Map<Protocol.Page.FrameId, Protocol.Network.LoaderId>();
 
   requestSent(event: Protocol.Network.RequestWillBeSentEvent): void {
     const {requestId, frameId, loaderId, type, initiator} = event;
@@ -79,22 +86,33 @@ export class PendingRequestTracker {
     loaderId: Protocol.Network.LoaderId,
     isMainFrame: boolean,
   ): void {
+    const currentFrameLoaderId = isMainFrame
+      ? this.#mainLoaderId
+      : this.#childLoaderIds.get(frameId);
+    const lastNavigationRequest = Array.from(this.#active.values())
+      .filter(request => {
+        return request.frameId === frameId && request.isNavigationRequest;
+      })
+      .at(-1);
     const suspendedIds = this.#suspend(request => {
-      const isFromFrame = request.frameId === frameId;
+      // Only the last navigation request can be for the next document. An
+      // earlier one is still active if its document was not reported, for
+      // example if a prerendered page navigates before it is activated.
       const isNextNavigation =
-        isFromFrame &&
-        request.isNavigationRequest &&
-        request.loaderId !== this.#mainLoaderId;
+        request === lastNavigationRequest &&
+        request.loaderId !== currentFrameLoaderId;
       return (
-        (isMainFrame || isFromFrame) &&
+        (isMainFrame || request.frameId === frameId) &&
         // Requests of the new document can arrive before the navigation event.
         request.loaderId !== loaderId &&
         !isNextNavigation
       );
     });
     if (!isMainFrame) {
+      this.#childLoaderIds.set(frameId, loaderId);
       return;
     }
+    this.#childLoaderIds.clear();
     if (suspendedIds.length > 0) {
       this.#suspendedByPage.set(this.#mainLoaderId, suspendedIds);
     }
@@ -110,6 +128,7 @@ export class PendingRequestTracker {
   }
 
   frameDetached(frameId: Protocol.Page.FrameId): void {
+    this.#childLoaderIds.delete(frameId);
     this.#suspend(request => {
       return request.frameId === frameId;
     });
