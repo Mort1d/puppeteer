@@ -8,15 +8,27 @@ import {describe, it} from 'node:test';
 
 import expect from 'expect';
 
+import type {Frame} from './Frame.js';
 import {HTTPRequest} from './HTTPRequest.js';
 import {Page, PageEvent} from './Page.js';
 
 // @ts-expect-error no need to implement all methods
 class MockPage extends Page {
+  suspendedRequestIds = new Set<string>();
+
   constructor() {
     super(() => {
       return undefined;
     });
+  }
+
+  override _isRequestSuspended(requestId: string): boolean {
+    return this.suspendedRequestIds.has(requestId);
+  }
+
+  resumeRequests(): void {
+    this.suspendedRequestIds.clear();
+    this.suspendedRequestsChanged$.next();
   }
 }
 
@@ -103,6 +115,45 @@ describe('Page', function () {
       const timeDelta = Math.ceil(performance.now() - start);
       expect(timeDelta).toBeGreaterThanOrEqual(80);
       expect(timeDelta).toBeLessThan(100);
+    });
+
+    it('should not count suspended requests', async () => {
+      const page = new MockPage();
+      const request1 = new MockHTTPRequest('1');
+      const request2 = new MockHTTPRequest('2');
+      const isIdle = async () => {
+        return await page.waitForNetworkIdle({idleTime: 5, timeout: 50}).then(
+          () => {
+            return true;
+          },
+          () => {
+            return false;
+          },
+        );
+      };
+
+      page.emit(PageEvent.Request, request1);
+      expect(await isIdle()).toBe(false);
+
+      page.suspendedRequestIds.add(request1.id);
+      page.emit(PageEvent.FrameNavigatedNewDocument, {} as Frame);
+      expect(await isIdle()).toBe(true);
+
+      page.suspendedRequestIds.add(request2.id);
+      page.emit(PageEvent.Request, request2);
+      expect(await isIdle()).toBe(true);
+
+      const events: unknown[] = [];
+      page.on('*', type => {
+        events.push(type);
+      });
+      page.resumeRequests();
+      expect(await isIdle()).toBe(false);
+      expect(events).toEqual([]);
+
+      page.emit(PageEvent.RequestFinished, request1);
+      page.emit(PageEvent.RequestFailed, request2);
+      expect(await isIdle()).toBe(true);
     });
   });
 

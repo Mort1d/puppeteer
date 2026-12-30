@@ -281,6 +281,12 @@ export class CdpPage extends Page {
       this.browserContext().emit(BrowserContextEvent.RequestFinished, request);
       this.browser().emit(BrowserEvent.RequestFinished, request);
     });
+    networkManagerEmitter.on(
+      NetworkManagerEvent.PreflightRequestResumed,
+      () => {
+        this.suspendedRequestsChanged$.next();
+      },
+    );
 
     this.#tabTargetClient.on(
       CDPSessionEvent.Swapped,
@@ -751,6 +757,10 @@ export class CdpPage extends Page {
         ),
       );
     }
+  }
+
+  override _isRequestSuspended(requestId: string): boolean {
+    return this.#frameManager.networkManager.isRequestSuspended(requestId);
   }
 
   override mainFrame(): CdpFrame {
