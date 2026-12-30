@@ -1,0 +1,239 @@
+name: lab
+
+# Declare default permissions as read only.
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - 'lab/**'
+
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NEW_TESTS: 'ignore pending|pending preflight|a new page sends|requests of a restored page|unresolved request interception|with a pending request|navigated while prerendering'
+
+jobs:
+  inspect:
+    name: Inspect code and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          cache: npm
+          node-version-file: '.nvmrc'
+      - name: Install dependencies
+        run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: true
+      - uses: google/wireit@9d7c2e5346f8ef1b1ab6014c4e96c74e234f7ed5 # setup-github-actions-caching/v2.0.4
+      - name: Run unit tests
+        run: npm run unit -w puppeteer-core -w puppeteer --if-present 2>&1 | tee unit.log
+      - name: Unit test summary
+        if: ${{ !cancelled() }}
+        run: grep -aE '(tests|pass|fail|cancelled|skipped) [0-9]+$' unit.log
+      - name: Check code
+        if: ${{ !cancelled() }}
+        run: npm run check
+      - name: Build every package
+        if: ${{ !cancelled() }}
+        run: npm run build
+      - name: Tests types
+        if: ${{ !cancelled() }}
+        run: npm run test-types
+      - name: Verify packages are synced
+        if: ${{ !cancelled() }}
+        run: npm run validate-deps
+      - name: Lint code
+        if: ${{ !cancelled() }}
+        run: npm run lint
+      - name: Generate documents
+        if: ${{ !cancelled() }}
+        run: npm run docs && git diff --stat --exit-code
+
+  tests:
+    name: ${{ matrix.code }}, ${{ matrix.suite }} (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - {code: change, suite: chrome-headless, shard: 1-2}
+          - {code: change, suite: chrome-headless, shard: 2-2}
+          - {code: main, suite: chrome-headless, shard: 1-2}
+          - {code: main, suite: chrome-headless, shard: 2-2}
+          - {code: change, suite: chrome-bidi, shard: 1-2}
+          - {code: change, suite: chrome-bidi, shard: 2-2}
+          - {code: change, suite: firefox-headless, shard: 1-4}
+          - {code: change, suite: firefox-headless, shard: 2-4}
+          - {code: change, suite: firefox-headless, shard: 3-4}
+          - {code: change, suite: firefox-headless, shard: 4-4}
+          - {code: change, suite: chrome-headless-shell, shard: 1-2}
+          - {code: change, suite: chrome-headless-shell, shard: 2-2}
+          - {code: change, suite: chrome-pipe, shard: 1-2}
+          - {code: change, suite: chrome-pipe, shard: 2-2}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+      # The tests stay, so the new ones show what happens without the change.
+      - name: Restore the sources of main
+        if: ${{ matrix.code == 'main' }}
+        run: |
+          git rm -rq packages/puppeteer-core/src
+          git checkout HEAD~1^1 -- packages/puppeteer-core/src
+          git diff --stat HEAD
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          cache: npm
+          node-version-file: '.nvmrc'
+      - name: Disable AppArmor
+        run: echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+      - name: Disable core dumps
+        run: echo /dev/null | sudo tee /proc/sys/kernel/core_pattern
+      - name: Install dependencies
+        run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: true
+      - uses: google/wireit@9d7c2e5346f8ef1b1ab6014c4e96c74e234f7ed5 # setup-github-actions-caching/v2.0.4
+      - name: Build packages
+        run: npm run build --workspace @puppeteer-test/test
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/puppeteer/
+          key: Browsers-${{ runner.os }}-${{ hashFiles('packages/puppeteer-core/src/revisions.ts') }}-${{ hashFiles('packages/puppeteer/src/node/install.ts') }}
+      - name: Install browsers
+        run: npm run postinstall
+      - name: Run all tests
+        run: |
+          mkdir -p /tmp/artifacts
+          xvfb-run --auto-servernum npm run test -- --shard '${{ matrix.shard }}' --test-suite ${{ matrix.suite }} --save-stats-to /tmp/artifacts/stats.json 2>&1 | tee /tmp/artifacts/test.log
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          grep -aE 'matches expectations|unexpected result' /tmp/artifacts/test.log || true
+          node -e '
+            const {stats, passes, failures} = JSON.parse(require("fs").readFileSync("/tmp/artifacts/stats.json", "utf8"));
+            console.log(`passed ${stats.passes}, failed ${stats.failures}, skipped ${stats.pending}`);
+            for (const test of failures) console.log("failed:", test.err.code ?? "", test.fullTitle);
+            for (const test of passes) if (test.currentRetry) console.log("passed on retry", test.currentRetry, test.fullTitle);
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ matrix.code }}-${{ matrix.suite }}-${{ matrix.shard }}
+          path: /tmp/artifacts/
+
+  new-tests:
+    name: New tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            suites: chrome-headless chrome-headless-shell chrome-pipe firefox-headless
+          - os: macos-15
+            suites: chrome-headless chrome-headless-shell chrome-pipe chrome-bidi firefox-headless
+          - os: ubuntu-latest
+            suites: chrome-headful firefox-headful
+            wrapper: xvfb-run --auto-servernum
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          cache: npm
+          node-version-file: '.nvmrc'
+      - name: Disable AppArmor
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+      - name: Install dependencies
+        run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: true
+      - uses: google/wireit@9d7c2e5346f8ef1b1ab6014c4e96c74e234f7ed5 # setup-github-actions-caching/v2.0.4
+      - name: Build packages
+        run: npm run build --workspace @puppeteer-test/test && npm run build:tools
+      - name: Install browsers
+        run: npm run postinstall
+      - name: Run the new tests in every suite
+        run: |
+          failed=''
+          for suite in ${{ matrix.suites }}; do
+            echo "== $suite"
+            ${{ matrix.wrapper }} node tools/mocha-runner/bin/mocha-runner.js --test-suite $suite --no-suggestions -g "$NEW_TESTS" 2>&1 | tee -a test.log || failed="$failed $suite"
+          done
+          echo "suites with unexpected results:${failed:- none}"
+          test -z "$failed"
+
+  repeat:
+    name: New tests x30 on ${{ matrix.load }} machine
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        load:
+          - idle
+          - busy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          cache: npm
+          node-version-file: '.nvmrc'
+      - name: Disable AppArmor
+        run: echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+      - name: Install dependencies
+        run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: true
+      - uses: google/wireit@9d7c2e5346f8ef1b1ab6014c4e96c74e234f7ed5 # setup-github-actions-caching/v2.0.4
+      - name: Build packages
+        run: npm run build --workspace @puppeteer-test/test && npm run build:tools
+      - name: Install browsers
+        run: npm run postinstall
+      - name: Repeat the unit tests of the tracker
+        run: |
+          for i in $(seq 30); do
+            node --test packages/puppeteer-core/lib/puppeteer/cdp/PendingRequestTracker.test.js > unit.log 2>&1 || { cat unit.log; exit 1; }
+          done
+          tail -8 unit.log
+      - name: Repeat the new tests without retries
+        run: |
+          mkdir -p runs
+          trap 'kill $(jobs -p) 2> /dev/null || true' EXIT
+          if [ '${{ matrix.load }}' = busy ]; then
+            for i in $(seq $(( $(nproc) * 2 ))); do (while :; do :; done) > /dev/null 2>&1 & done
+          fi
+          failed=0
+          for i in $(seq 30); do
+            xvfb-run --auto-servernum node tools/mocha-runner/bin/mocha-runner.js --test-suite chrome-headless --no-suggestions --retries 0 --save-stats-to runs/$i.json -g "$NEW_TESTS" > run.log 2>&1 || { failed=$((failed + 1)); echo "run $i failed"; tail -60 run.log; }
+          done
+          echo "$(nproc) processors, load $(cut -d ' ' -f 1-3 /proc/loadavg)"
+          node -e '
+            const fs = require("fs");
+            const tests = new Map();
+            for (const file of fs.readdirSync("runs")) {
+              const {passes, failures} = JSON.parse(fs.readFileSync(`runs/${file}`, "utf8"));
+              for (const [list, key] of [[passes, "passed"], [failures, "failed"]]) for (const {title, fullTitle, duration = 0} of list) {
+                const test = tests.get(fullTitle) ?? {title, passed: 0, failed: 0, max: 0};
+                test[key]++; test.max = Math.max(test.max, duration); tests.set(fullTitle, test);
+              }
+            }
+            for (const {title, passed, failed, max} of tests.values()) console.log(`passed ${passed}, failed ${failed}, slowest ${max} ms: ${title}`);
+          '
+          echo "runs with failures: $failed"
+          test $failed = 0
