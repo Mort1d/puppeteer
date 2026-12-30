@@ -29,18 +29,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 6
+          fetch-depth: 7
       - name: Use the previous version of the change
         if: ${{ matrix.code == 'previous' }}
         run: |
-          git log --oneline -1 HEAD~2^2~1
-          git diff HEAD~2^2 HEAD~2^2~1 -- packages | git apply
+          git log --oneline -1 HEAD~3^2~1
+          git diff HEAD~3^2 HEAD~3^2~1 -- packages | git apply
           git diff --stat
       - name: Use the sources of main
         if: ${{ matrix.code == 'main' }}
         run: |
           git rm -rq packages/puppeteer-core/src
-          git checkout HEAD~2^1 -- packages/puppeteer-core/src
+          git checkout HEAD~3^1 -- packages/puppeteer-core/src
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           cache: npm
