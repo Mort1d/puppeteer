@@ -18,70 +18,18 @@ defaults:
     shell: bash
 
 jobs:
-  inspect:
-    name: Inspect code and unit tests
+  observe:
+    name: Log network events
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          cache: npm
-          node-version-file: '.nvmrc'
-      - name: Install dependencies
-        run: npm ci
-        env:
-          PUPPETEER_SKIP_DOWNLOAD: true
-      - uses: google/wireit@9d7c2e5346f8ef1b1ab6014c4e96c74e234f7ed5 # setup-github-actions-caching/v2.0.4
-      - name: Run unit tests
-        run: npm run unit -w puppeteer-core -w puppeteer --if-present 2>&1 | tee unit.log
-      - name: Unit test summary
-        if: ${{ !cancelled() }}
-        run: grep -aE '(tests|pass|fail|cancelled|skipped) [0-9]+$' unit.log
-      - name: Check code
-        if: ${{ !cancelled() }}
-        run: npm run check
-      - name: Build every package
-        if: ${{ !cancelled() }}
-        run: npm run build
-      - name: Tests types
-        if: ${{ !cancelled() }}
-        run: npm run test-types
-      - name: Verify packages are synced
-        if: ${{ !cancelled() }}
-        run: npm run validate-deps
-      - name: Lint code
-        if: ${{ !cancelled() }}
-        run: npm run lint
-      - name: Generate documents
-        if: ${{ !cancelled() }}
-        run: npm run docs && git diff --stat --exit-code
-
-  tests:
-    name: ${{ matrix.code }}, ${{ matrix.suite }} (${{ matrix.shard }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        include:
-          - {code: change, suite: chrome-headless, shard: 1-2}
-          - {code: change, suite: chrome-headless, shard: 2-2}
-          - {code: change, suite: chrome-bidi, shard: 1-2}
-          - {code: change, suite: chrome-bidi, shard: 2-2}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           cache: npm
           node-version-file: '.nvmrc'
       - name: Disable AppArmor
         run: echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
-      - name: Disable core dumps
-        run: echo /dev/null | sudo tee /proc/sys/kernel/core_pattern
       - name: Install dependencies
         run: npm ci
         env:
@@ -89,28 +37,7 @@ jobs:
       - uses: google/wireit@9d7c2e5346f8ef1b1ab6014c4e96c74e234f7ed5 # setup-github-actions-caching/v2.0.4
       - name: Build packages
         run: npm run build --workspace @puppeteer-test/test
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/puppeteer/
-          key: Browsers-${{ runner.os }}-${{ hashFiles('packages/puppeteer-core/src/revisions.ts') }}-${{ hashFiles('packages/puppeteer/src/node/install.ts') }}
       - name: Install browsers
         run: npm run postinstall
-      - name: Run all tests
-        run: |
-          mkdir -p /tmp/artifacts
-          xvfb-run --auto-servernum npm run test -- --shard '${{ matrix.shard }}' --test-suite ${{ matrix.suite }} --save-stats-to /tmp/artifacts/stats.json 2>&1 | tee /tmp/artifacts/test.log
-      - name: Summary
-        if: ${{ !cancelled() }}
-        run: |
-          grep -aE 'matches expectations|unexpected result' /tmp/artifacts/test.log || true
-          node -e '
-            const {stats, passes, failures} = JSON.parse(require("fs").readFileSync("/tmp/artifacts/stats.json", "utf8"));
-            console.log(`passed ${stats.passes}, failed ${stats.failures}, skipped ${stats.pending}`);
-            for (const test of failures) console.log("failed:", test.err.code ?? "", test.fullTitle);
-            for (const test of passes) if (test.currentRetry) console.log("passed on retry", test.currentRetry, test.fullTitle);
-          '
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: ${{ matrix.code }}-${{ matrix.suite }}-${{ matrix.shard }}
-          path: /tmp/artifacts/
+      - name: Log network events
+        run: node lab/observe.mjs
